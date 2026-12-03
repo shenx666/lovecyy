@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>校园共享烘干房 · 云端看板</title>
+<style>
+  *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+  body{margin:0;font-family:-apple-system,"Segoe UI","Microsoft YaHei",sans-serif;
+       background:#0f1420;color:#e8eefc;font-size:15px}
+  header{padding:12px 14px;background:#161d2e;display:flex;align-items:center;
+         gap:8px;flex-wrap:wrap;position:sticky;top:0;z-index:9}
+  h1{font-size:15px;margin:0;font-weight:600;flex:1;white-space:nowrap}
+  .dot{width:9px;height:9px;border-radius:50%;background:#555;display:inline-block}
+  .dot.on{background:#3ddc84;box-shadow:0 0 8px #3ddc84}
+  .muted{color:#8fa3c8;font-size:12px}
+  input{background:#0f1420;color:#e8eefc;border:1px solid #2a3550;padding:8px;
+        border-radius:8px;width:96px;font-size:13px}
+  .wrap{padding:12px;display:grid;gap:12px;grid-template-columns:1fr 320px}
+  @media(max-width:780px){.wrap{grid-template-columns:1fr}body{font-size:16px}}
+  .card{background:#161d2e;border-radius:12px;padding:14px}
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  .big{font-size:38px;font-weight:700;line-height:1.1}
+  .unit{font-size:14px;color:#8fa3c8}
+  .row{display:flex;justify-content:space-between;padding:8px 0;
+       border-bottom:1px solid #222c42;font-size:14px}
+  .row:last-child{border:none}
+  .k{color:#8fa3c8}
+  canvas{width:100%;height:210px;display:block}
+  button{background:#2a3550;color:#e8eefc;border:0;padding:12px 14px;border-radius:9px;
+         font-size:15px;cursor:pointer;flex:1;min-width:70px}
+  button:active{background:#3b4a72}
+  button.on{background:#2f6fed}
+  button.mode{background:#1e2740}
+  button.mode.on{background:#1f9d55}
+  .btns{display:flex;gap:8px;flex-wrap:wrap}
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>校园共享烘干房</h1>
+  <span class="muted" id="conn">未连接</span>
+  <input id="dev" value="T0000" autocapitalize="characters">
+  <button style="flex:0 0 auto;padding:8px 12px" onclick="reconnect()">连接</button>
+</header>
+
+<div class="wrap">
+  <div>
+    <div class="card">
+      <canvas id="chart"></canvas>
+      <div class="muted" style="margin-top:6px">
+        <span style="color:#ff6b6b">━ 温度 ℃</span>&nbsp;&nbsp;
+        <span style="color:#4dabf7">━ 湿度 %</span>
+      </div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <div class="grid2">
+        <div><div class="muted">温度</div>
+          <div><span id="t" class="big">--</span><span class="unit"> ℃</span></div></div>
+        <div><div class="muted">湿度</div>
+          <div><span id="h" class="big">--</span><span class="unit"> %</span></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <div class="card">
+      <div class="row"><span class="k">状态</span><span id="st">--</span></div>
+      <div class="row"><span class="k">面料档位</span><span id="mode">--</span></div>
+      <div class="row"><span class="k">重量</span><span id="w">--</span></div>
+      <div class="row"><span class="k">最近账单</span><span id="bill">--</span></div>
+      <div class="row"><span class="k">报警</span><span id="alarm">--</span></div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="muted" style="margin-bottom:8px">设备控制</div>
+      <div class="btns">
+        <button onclick="cmd('START')">启动</button>
+        <button onclick="cmd('STOP')">停止</button>
+        <button onclick="cmd('ESTOP')">急停</button>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:12px">
+      <div class="muted" style="margin-bottom:8px">面料档位</div>
+      <div class="btns">
+        <button class="mode" data-m="AUTO"   onclick="cmd('MODE:AUTO',this)">自动</button>
+        <button class="mode" data-m="COTTON" onclick="cmd('MODE:COTTON',this)">棉</button>
+        <button class="mode" data-m="CHEMO"  onclick="cmd('MODE:CHEMO',this)">化纤</button>
+        <button class="mode" data-m="WOOL"   onclick="cmd('MODE:WOOL',this)">羊毛</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* ---------------- 极简 MQTT 3.1.1 over WebSocket（无需任何外部库） ---------------- */
+const BROKER = "wss://broker.emqx.io:8084/mqtt";
+
+function encStr(s) {
+  const b = new TextEncoder().encode(s);
+  return [b.length >> 8, b.length & 255, ...b];
+}
+function varint(n) {
+  const out = [];
+  do {
+    let d = n % 128; n = Math.floor(n / 128);
+    if (n > 0) d |= 128;
+    out.push(d);
+  } while (n > 0);
+  return out;
+}
+function mkPacket(type, flags, body) {
+  return new Uint8Array([(type << 4) | flags, ...varint(body.length), ...body]);
+}
+
+class MiniMqtt {
+  constructor(url, cid, onMsg, onState) {
+    this.url = url; this.cid = cid;
+    this.onMsg = onMsg; this.onState = onState;
+    this.sock = null; this.connected = false;
+    this.buf = new Uint8Array(0);
+    this.pid = 1;
+  }
+  connect() {
+    try {
+      this.sock = new WebSocket(this.url, "mqtt");
+      this.sock.binaryType = "arraybuffer";
+      this.sock.onopen = () => {
+        const body = [...encStr("MQTT"), 4, 0x02, 0, 60, ...encStr(this.cid)];
+        this.sock.send(mkPacket(1, 0, body));
+      };
+      this.sock.onmessage = (ev) => this._feed(new Uint8Array(ev.data));
+      this.sock.onclose = () => { this.connected = false; this.onState(false); };
+      this.sock.onerror = () => { this.connected = false; this.onState(false); };
+    } catch (e) { this.onState(false); }
+  }
+  subscribe(topic) {
+    if (!this.connected) return;
+    const id = this.pid++;
+    const body = [id >> 8, id & 255, ...encStr(topic), 0];
+    this.sock.send(mkPacket(8, 2, body));
+  }
+  publish(topic, text) {
+    if (!this.connected) return false;
+    const body = [...encStr(topic), ...new TextEncoder().encode(text)];
+    this.sock.send(mkPacket(3, 0, body));
+    return true;
+  }
+  ping() {
+    if (this.connected) this.sock.send(new Uint8Array([0xC0, 0x00]));
+  }
+  _feed(chunk) {
+    const merged = new Uint8Array(this.buf.length + chunk.length);
+    merged.set(this.buf); merged.set(chunk, this.buf.length);
+    this.buf = merged;
+    while (this.buf.length >= 2) {
+      let i = 1, mult = 1, rem = 0, done = false;
+      while (i < this.buf.length) {
+        const d = this.buf[i++];
+        rem += (d & 127) * mult; mult *= 128;
+        if (!(d & 128)) { done = true; break; }
+      }
+      if (!done) return;
+      const total = i + rem;
+      if (this.buf.length < total) return;
+      this._handle(this.buf[0], this.buf.slice(i, total));
+      this.buf = this.buf.slice(total);
+    }
+  }
+  _handle(h, body) {
+    const type = h >> 4;
+    if (type === 2) {                       // CONNACK
+      this.connected = true; this.onState(true);
+    } else if (type === 3) {                // PUBLISH
+      let i = 0;
+      const tlen = (body[i] << 8) | body[i + 1]; i += 2;
+      const topic = new TextDecoder().decode(body.slice(i, i + tlen)); i += tlen;
+      const payload = new TextDecoder().decode(body.slice(i));
+      this.onMsg(topic, payload);
+    }
+    // SUBACK(9) / PINGRESP(13) 忽略
+  }
+}
+
+/* ---------------- 页面逻辑 ---------------- */
+let mqtt = null, dev = "T0000";
+const temps = [], humis = [];
+
+const topic = (s) => `qpy/dryer/${dev}/${s}`;
+
+function setConn(ok, msg) {
+  document.getElementById("dot").className = "dot" + (ok ? " on" : "");
+  document.getElementById("conn").textContent = msg || (ok ? "已连接 " + dev : "未连接");
+}
+
+function markMode(m) {
+  document.querySelectorAll("button.mode").forEach(b =>
+    b.classList.toggle("on", b.dataset.m === m));
+}
+
+function reconnect() {
+  dev = (document.getElementById("dev").value.trim() || "T0000").toUpperCase();
+  temps.length = 0; humis.length = 0;
+  setConn(false, "连接中…");
+  const cid = "web-" + Math.random().toString(16).slice(2, 8);
+  mqtt = new MiniMqtt(BROKER, cid,
+    (tp, payload) => onMessage(tp, payload),
+    (ok) => {
+      if (ok) {
+        setConn(true);
+        mqtt.subscribe(topic("up"));
+        mqtt.subscribe(topic("bill"));
+        mqtt.subscribe(topic("alarm"));
+      } else {
+        setConn(false);
+      }
+    });
+  mqtt.connect();
+  setInterval(() => mqtt && mqtt.ping(), 40000);
+}
+
+function onMessage(tp, raw) {
+  let d; try { d = JSON.parse(raw); } catch (e) { return; }
+  if (tp === topic("up")) {
+    document.getElementById("t").textContent = d.t;
+    document.getElementById("h").textContent = d.h;
+    document.getElementById("st").textContent = d.st;
+    document.getElementById("mode").textContent = d.mode;
+    document.getElementById("w").textContent = (d.w >= 0 ? Math.round(d.w) + " g" : "--");
+    markMode(d.mode);
+    temps.push(d.t); humis.push(d.h);
+    if (temps.length > 120) { temps.shift(); humis.shift(); }
+    draw();
+  } else if (tp === topic("bill")) {
+    document.getElementById("bill").textContent =
+      `${d.min} 分钟 / ${d.fee} 元 / 余额 ${d.bal} 元`;
+  } else if (tp === topic("alarm")) {
+    document.getElementById("alarm").textContent = d.code + " " + d.msg;
+  }
+}
+
+function cmd(text, btn) {
+  if (!mqtt || !mqtt.connected) { setConn(false, "未连接"); return; }
+  mqtt.publish(topic("cmd"), text);
+  if (btn) { btn.classList.add("on"); setTimeout(() => btn.classList.remove("on"), 400); }
+}
+
+function draw() {
+  const cv = document.getElementById("chart");
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth, h = cv.clientHeight;
+  cv.width = w * dpr; cv.height = h * dpr;
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+  const pad = 26;
+  g.strokeStyle = "#222c42"; g.lineWidth = 1;
+  for (let i = 0; i <= 4; i++) {
+    const y = pad + (h - 2 * pad) * i / 4;
+    g.beginPath(); g.moveTo(pad, y); g.lineTo(w - 4, y); g.stroke();
+  }
+  if (temps.length < 2) return;
+  const tmax = Math.max.apply(null, temps.concat([50]));
+  const tmin = Math.min.apply(null, temps.concat([0]));
+  const line = (arr, max, min, color) => {
+    g.beginPath(); g.strokeStyle = color; g.lineWidth = 2;
+    arr.forEach((v, i) => {
+      const x = pad + (w - pad - 4) * i / (arr.length - 1);
+      const y = h - pad - (h - 2 * pad) * (v - min) / Math.max(1, max - min);
+      i ? g.lineTo(x, y) : g.moveTo(x, y);
+    });
+    g.stroke();
+  };
+  line(temps, tmax, tmin, "#ff6b6b");
+  line(humis, 100, 0, "#4dabf7");
+}
+
+reconnect();
+setInterval(draw, 1000);
+</script>
+</body>
+</html>
