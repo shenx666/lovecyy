@@ -45,6 +45,9 @@
   <button style="flex:0 0 auto;padding:8px 12px" onclick="reconnect()">连接</button>
 </header>
 
+<div id="banner" style="display:none;margin:10px 12px 0;padding:14px 16px;border-radius:10px;
+     background:#1f9d55;color:#fff;font-size:15px;font-weight:600;line-height:1.5"></div>
+
 <div class="wrap">
   <div>
     <div class="card">
@@ -238,6 +241,18 @@ function onMessage(tp, raw) {
       `${d.min} 分钟 / ${d.fee} 元 / 余额 ${d.bal} 元`;
   } else if (tp === topic("alarm")) {
     document.getElementById("alarm").textContent = d.code + " " + d.msg;
+    const bn = document.getElementById("banner");
+    if (d.code === "DRY_END") {
+      bn.style.display = "block";
+      bn.style.background = "#1f9d55";
+      bn.innerHTML = "✅ 烘干完成 · 请取走衣物<br><span style='font-size:13px;font-weight:400'>" + d.msg + "</span>";
+      setTimeout(() => { bn.style.display = "none"; }, 30000);
+    } else {
+      bn.style.display = "block";
+      bn.style.background = "#c0392b";
+      bn.innerHTML = "⚠️ 设备报警<br><span style='font-size:13px;font-weight:400'>" + d.code + " " + d.msg + "</span>";
+      setTimeout(() => { bn.style.display = "none"; }, 15000);
+    }
   }
 }
 
